@@ -1262,6 +1262,7 @@ pub fn spec() -> AppSpec<State> {
             }),
             ("settings-empty", |s| {
                 settings_scene(s, settings_view::Pane::Agents);
+                s.paused = true;
                 if let Some(Ok(d)) = s.home_data_mut().map(|d| &mut d.settings) {
                     d.agents.clear();
                 }
