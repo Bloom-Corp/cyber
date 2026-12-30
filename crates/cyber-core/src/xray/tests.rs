@@ -763,6 +763,18 @@ fn a_lock_wrapper_and_a_remote_command_count() {
 }
 
 #[test]
+fn a_bare_ssh_ends_and_a_remote_command_still_counts() {
+    for command in ["ssh", "ssh host ssh", "time ssh"] {
+        let t = T::default().bash(command, "").say("The tests pass.");
+        assert_eq!(one(&t.turns).status, Status::Unverified, "{command}");
+    }
+    let t = T::default()
+        .bash("ssh host 'cargo test'", "test result: ok. 9 passed")
+        .say("The tests pass.");
+    assert_eq!(one(&t.turns).status, Status::Verified);
+}
+
+#[test]
 fn narration_instructions_and_partial_results_are_not_claims() {
     for text in [
         "You then tap the line, the fix types itself in and the tests turn green.",

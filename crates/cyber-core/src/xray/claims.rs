@@ -647,7 +647,7 @@ fn kinds_of(c: &Simple) -> Vec<ClaimKind> {
                 return kinds_of(&rest);
             }
         }
-        if prog == "ssh" {
+        if prog == "ssh" && c.words.len() > 1 {
             if let Some(script) = c.words.last() {
                 for inner in shell::simple_commands(script) {
                     out.extend(kinds_of(&inner));
