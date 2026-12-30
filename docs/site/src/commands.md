@@ -520,7 +520,7 @@ It prints the summary (`pack`, `source`, a `pass` line for each pass, a `templat
 ## cyber ingest
 
 ```text
-cyber ingest [--full [--drop-missing]] [--progress]
+cyber ingest [--full [--drop-missing]] [--progress] [--scheduled]
 ```
 
 Walks `transcript_roots`, indexes every transcript whose content changed, and creates a derived session record for every transcript that has no declared one and belongs to the workspace: the session ran inside the workspace's folder (or one of its git worktrees), or read, edited or cited one of its notes. Other projects' sessions are indexed but leave nothing in the workspace. Output: `indexed <n> files, skipped <m>, derived <k> sessions`; when it removed records of other projects' sessions (a workspace written by an older version is cleaned once), a second line says how many and why. If another ingest is running it prints `ingest already running` and exits 0.
@@ -530,6 +530,7 @@ Walks `transcript_roots`, indexes every transcript whose content changed, and cr
 | `--full` | Build a new index from every transcript and swap it in. Use it to give already-indexed sessions their records after you add a workspace, or to repair an index. It refuses, and changes nothing, when the index holds parsed sessions whose transcript no longer exists (it prints how many, by tool, and their dates), and when the disk beside the index has less free space than the index's size plus a tenth. |
 | `--drop-missing` | With `--full`, rebuild even though those sessions will be dropped from the index. The index may hold the only copy of them. Type it yourself. |
 | `--progress` | Write one JSON line per file to stderr as it is read. |
+| `--scheduled` | What the scheduled job runs: a transcript over 32 MB that was indexed less than an hour ago and changed in the last 10 minutes is left for a later run ([Scheduling](scheduling.md)). Not with `--full`. |
 
 A transcript that fails to parse is recorded, skipped until it changes, and shown by `cyber doctor`. A line that is not valid JSON is skipped with a warning. Redaction runs before any text is indexed ([Security and privacy](security.md)).
 

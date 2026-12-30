@@ -15,6 +15,11 @@ pub struct Args {
     #[arg(help = "Write one JSON line per file to stderr as it is read")]
     #[arg(long)]
     progress: bool,
+    #[arg(
+        help = "Run as the scheduled job does: a transcript over 32 MB that is still changing is read at most once an hour"
+    )]
+    #[arg(long, conflicts_with = "full")]
+    scheduled: bool,
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
@@ -26,6 +31,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
     };
     let ws = workspace.as_ref();
     let summary = match (args.progress, args.drop_missing) {
+        (true, false) if args.scheduled => {
+            ingest::ingest_scheduled(&config, ws, Some(&mut report))?
+        }
+        (false, false) if args.scheduled => ingest::ingest_scheduled(&config, ws, None)?,
         (true, true) => ingest::ingest_full_dropping_missing(&config, ws, Some(&mut report))?,
         (false, true) => ingest::ingest_full_dropping_missing(&config, ws, None)?,
         (true, false) => ingest::ingest_with_progress(&config, ws, args.full, &mut report)?,
