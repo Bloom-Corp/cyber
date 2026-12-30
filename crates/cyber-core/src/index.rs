@@ -953,6 +953,32 @@ impl Index {
         Ok(rows.next().transpose()?)
     }
 
+    pub(crate) fn read_at(&self, path: &str) -> Result<Option<i64>> {
+        if !has_redactions(&self.conn)? {
+            return Ok(None);
+        }
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM index_meta WHERE key = 'read_at:' || ?1",
+                [path],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.and_then(|v| v.parse().ok()))
+    }
+
+    pub(crate) fn set_read_at(&mut self, path: &str, unix_seconds: i64) -> Result<()> {
+        if !has_redactions(&self.conn)? {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT OR REPLACE INTO index_meta(key, value) VALUES ('read_at:' || ?1, ?2)",
+            params![path, unix_seconds.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn redactions_since(&self) -> Result<Option<String>> {
         if !has_redactions(&self.conn)? {
             return Ok(Some(String::new()));

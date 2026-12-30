@@ -4,8 +4,10 @@ On macOS, `cyber schedule` installs two launchd jobs for the current user. There
 
 | Job label | Runs | When |
 |---|---|---|
-| `dev.cyber.ingest` | `cyber ingest` | Once when loaded, then every `ingest_interval_minutes` (10 by default) |
+| `dev.cyber.ingest` | `cyber ingest --scheduled` | Once when loaded, then every `ingest_interval_minutes` (10 by default) |
 | `dev.cyber.dream` | `cyber dream` | Daily at `dream_at` (`03:30` by default). It does not run when loaded. |
+
+The ingest job reads a transcript over 32 MB at most once an hour while it keeps changing, and as soon as it has been quiet for 10 minutes. Reading such a file means parsing and indexing all of it again, so a long chat would otherwise be indexed from the start every run. Until then, `cyber recall`, `cyber ask` and the usage and rule summaries built from the index may be up to an hour behind for that one session. `cyber ingest` run by hand, `cyber ingest --full` and the nightly `cyber dream` read every changed file. A job installed by an older Cyber runs without `--scheduled`; run `cyber schedule install` once to rewrite it. An older Cyber does not know the flag, so run its `cyber schedule install` too if you go back to it.
 
 Both jobs run at background priority, so they stay out of the way of the agents you are working with. On macOS the job files set `Nice` 10 and `ProcessType` `Background`, which also slows the job's disk and network use and, on Apple silicon, keeps it on the efficiency cores; the model command the dreaming job starts inherits this. A job in the background can take longer when the Mac is busy. Each model call is still stopped after 600 s, or after a runner's [`timeout_secs`](configuration.md).
 

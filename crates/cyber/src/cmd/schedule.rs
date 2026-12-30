@@ -290,7 +290,7 @@ fn systemd_text(jobs: &[&Job]) -> String {
     let mut timers = Vec::new();
     for job in jobs {
         let name = job.label.replace("dev.cyber.", "cyber-");
-        let what = job.arguments.last().map_or("", String::as_str);
+        let what = job.arguments.get(1).map_or("", String::as_str);
         out.push_str(&format!("\n# ~/.config/systemd/user/{name}.service\n"));
         out.push_str(&format!(
             "[Unit]\nDescription=cyber {what}\n\n[Service]\nType=oneshot\n{SYSTEMD_PRIORITY}"
@@ -354,7 +354,7 @@ fn jobs(config: &Config, exe: &Path, environment: &[(String, String)]) -> Result
     Ok([
         Job {
             label: INGEST,
-            arguments: vec![exe.clone(), "ingest".to_owned()],
+            arguments: vec![exe.clone(), "ingest".to_owned(), "--scheduled".to_owned()],
             when: When::Every {
                 seconds: config.ingest_interval_minutes.saturating_mul(60),
             },
@@ -642,6 +642,7 @@ mod tests {
              \t<key>Label</key>\n\t<string>dev.cyber.ingest</string>\n\
              \t<key>ProgramArguments</key>\n\t<array>\n\
              \t\t<string>/Users/me/.cargo/bin/cyber</string>\n\t\t<string>ingest</string>\n\
+             \t\t<string>--scheduled</string>\n\
              \t</array>\n\
              \t<key>StartInterval</key>\n\t<integer>900</integer>\n\
              \t<key>RunAtLoad</key>\n\t<true/>\n\
@@ -721,7 +722,7 @@ mod tests {
         let text = cron_text(&[&ingest, &dream], true);
         assert!(
             text.contains(
-                "*/15 * * * * PATH=/usr/bin:/bin HOME=/Users/me nice -n 10 ionice -c2 -n7 /Users/me/.cargo/bin/cyber ingest >> /Users/me/.cyber/logs/dev.cyber.ingest.log 2>&1\n"
+                "*/15 * * * * PATH=/usr/bin:/bin HOME=/Users/me nice -n 10 ionice -c2 -n7 /Users/me/.cargo/bin/cyber ingest --scheduled >> /Users/me/.cyber/logs/dev.cyber.ingest.log 2>&1\n"
             ),
             "{text}"
         );
@@ -749,7 +750,7 @@ mod tests {
         for line in [
             "# ~/.config/systemd/user/cyber-ingest.service",
             "Environment=\"PATH=/usr/bin:/bin\"",
-            "ExecStart=\"/Users/me/.cargo/bin/cyber\" \"ingest\"",
+            "ExecStart=\"/Users/me/.cargo/bin/cyber\" \"ingest\" \"--scheduled\"",
             "StandardOutput=append:/Users/me/.cyber/logs/dev.cyber.ingest.log",
             "OnUnitActiveSec=15min",
             "OnCalendar=*-*-* 04:05:00",

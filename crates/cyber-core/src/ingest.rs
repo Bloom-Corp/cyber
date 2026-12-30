@@ -27,6 +27,9 @@ static PARSER: std::sync::LazyLock<String> =
 
 const MODEL_RUNS_DIR: &str = "model-runs";
 pub const ROLLUP_EVERY: u64 = 250;
+const LARGE_BYTES: u64 = 32 * 1024 * 1024;
+const LARGE_EVERY: time::Duration = time::Duration::hours(1);
+const SETTLED: time::Duration = time::Duration::minutes(10);
 
 #[cfg(test)]
 thread_local! {
@@ -175,7 +178,7 @@ pub fn ingest_full_dropping_missing(
     ws: Option<&Workspace>,
     on: Option<&mut dyn FnMut(&Progress)>,
 ) -> Result<IngestSummary> {
-    run_with(cfg, ws, true, true, &adapters::all(), on)
+    run_with(cfg, ws, true, true, None, &adapters::all(), on)
 }
 
 pub fn ingest_with_progress(
@@ -185,6 +188,22 @@ pub fn ingest_with_progress(
     on: &mut dyn FnMut(&Progress),
 ) -> Result<IngestSummary> {
     run(cfg, ws, full, &adapters::all(), Some(on))
+}
+
+pub fn ingest_scheduled(
+    cfg: &Config,
+    ws: Option<&Workspace>,
+    on: Option<&mut dyn FnMut(&Progress)>,
+) -> Result<IngestSummary> {
+    run_with(
+        cfg,
+        ws,
+        false,
+        false,
+        Some(LARGE_BYTES),
+        &adapters::all(),
+        on,
+    )
 }
 
 pub fn ingest_with(
@@ -203,7 +222,7 @@ fn run(
     adapters: &[Box<dyn Adapter>],
     on: Option<&mut dyn FnMut(&Progress)>,
 ) -> Result<IngestSummary> {
-    run_with(cfg, ws, full, false, adapters, on)
+    run_with(cfg, ws, full, false, None, adapters, on)
 }
 
 pub(crate) fn lock(home: &Path) -> Result<Option<fs::File>> {
@@ -232,6 +251,7 @@ fn run_with(
     ws: Option<&Workspace>,
     full: bool,
     drop_missing: bool,
+    hold_over: Option<u64>,
     adapters: &[Box<dyn Adapter>],
     mut on: Option<&mut dyn FnMut(&Progress)>,
 ) -> Result<IngestSummary> {
@@ -250,6 +270,7 @@ fn run_with(
                 &targets,
                 adapters,
                 full,
+                None,
                 index,
                 &HashMap::new(),
                 on.take(),
@@ -272,6 +293,7 @@ fn run_with(
             &targets,
             adapters,
             full,
+            hold_over,
             &mut index,
             &known,
             on.take(),
@@ -522,6 +544,7 @@ fn walk(
     targets: &[Target<'_>],
     adapters: &[Box<dyn Adapter>],
     full: bool,
+    hold_over: Option<u64>,
     index: &mut Index,
     known: &HashMap<String, String>,
     mut on: Option<&mut dyn FnMut(&Progress)>,
@@ -571,13 +594,25 @@ fn walk(
     let pending = cfg.home.join(ROLLUP_PENDING);
     let mut marked = false;
     for found in files {
-        run.file(
-            adapters[found.adapter].as_ref(),
-            &found.root,
-            &found.path,
-            found.stamp.as_deref(),
-            found.stat,
-        )?;
+        let large = hold_over.is_some_and(|over| found.stamp.is_none() && found.bytes > over);
+        if large && run.held(&found)? {
+            run.counts.skipped += 1;
+        } else {
+            let before = (run.counts.indexed, run.counts.failed);
+            run.file(
+                adapters[found.adapter].as_ref(),
+                &found.root,
+                &found.path,
+                found.stamp.as_deref(),
+                found.stat,
+            )?;
+            if large && before != (run.counts.indexed, run.counts.failed) {
+                run.index.set_read_at(
+                    &found.path.to_string_lossy(),
+                    OffsetDateTime::now_utc().unix_timestamp(),
+                )?;
+            }
+        }
         if run.pending.len() >= STATS_BATCH {
             run.flush_stats(&[]);
         }
@@ -764,6 +799,19 @@ impl Run<'_> {
             && row.inode == inode
             && row.parser == *PARSER
             && (row.ignored || self.known.get(key.as_ref()) == Some(&row.hash))
+    }
+
+    fn held(&self, found: &Found) -> Result<bool> {
+        let path = found.path.to_string_lossy();
+        let now = OffsetDateTime::now_utc();
+        if !self.known.contains_key(path.as_ref())
+            || found.modified.is_none_or(|at| now - at >= SETTLED)
+        {
+            return Ok(false);
+        }
+        Ok(self.index.read_at(&path)?.is_some_and(|at| {
+            (0..LARGE_EVERY.whole_seconds()).contains(&(now.unix_timestamp() - at))
+        }))
     }
 
     fn file(
@@ -1364,6 +1412,73 @@ mod tests {
             .unwrap();
     }
 
+    fn tick(env: &Env) -> IngestSummary {
+        run_with(
+            &env.cfg,
+            Some(&env.ws),
+            false,
+            false,
+            Some(1000),
+            &env.adapters,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn grow(path: &Path, word: &str) {
+        let mut text = fs::read_to_string(path).unwrap();
+        text.push_str(&format!("user\t2026-11-08T03:01:00Z\t\t{word}\n"));
+        fs::write(path, text).unwrap();
+    }
+
+    fn found(env: &Env, word: &str) -> usize {
+        env.index().recall(word, 20, false).unwrap().len()
+    }
+
+    #[test]
+    fn a_large_file_that_keeps_changing_is_read_once_an_hour_by_the_scheduled_job() {
+        let env = Env::new();
+        env.three_files();
+        let large = env.root.join("a.fake");
+        grow(&large, &"padding ".repeat(200));
+        assert_eq!(tick(&env), done(3, 0, 3));
+
+        grow(&large, "omega");
+        grow(&env.root.join("c.fake"), "sigma");
+        assert_eq!(tick(&env), done(1, 2, 1));
+        assert_eq!(env.parses.get(), 4);
+        assert_eq!((found(&env, "omega"), found(&env, "sigma")), (0, 1));
+
+        set_mtime(&large, 700);
+        assert_eq!(tick(&env), done(1, 2, 0));
+        assert_eq!(found(&env, "omega"), 1);
+
+        grow(&large, "kappa");
+        assert_eq!(tick(&env), done(0, 3, 0));
+        let hour_ago = OffsetDateTime::now_utc().unix_timestamp() - 3601;
+        Index::open(&env.cfg.home, true)
+            .unwrap()
+            .set_read_at(&large.to_string_lossy(), hour_ago)
+            .unwrap();
+        assert_eq!(tick(&env), done(1, 2, 0));
+        assert_eq!(found(&env, "kappa"), 1);
+    }
+
+    #[test]
+    fn an_ingest_a_person_runs_reads_a_large_changing_file_at_once() {
+        let env = Env::new();
+        env.three_files();
+        let large = env.root.join("a.fake");
+        grow(&large, &"padding ".repeat(200));
+        assert_eq!(tick(&env), done(3, 0, 3));
+        grow(&large, "omega");
+        assert_eq!(env.ingest(false), done(1, 2, 0));
+        assert_eq!(found(&env, "omega"), 1);
+        grow(&large, "kappa");
+        env.ingest(true);
+        assert_eq!(found(&env, "kappa"), 1);
+    }
+
     #[test]
     fn a_file_renamed_over_the_old_one_is_read_though_size_and_time_match() {
         let env = Env::new();
@@ -1608,7 +1723,16 @@ mod tests {
         env.ingest(false);
         fs::remove_file(env.root.join("c.fake")).unwrap();
 
-        let summary = run_with(&env.cfg, Some(&env.ws), true, true, &env.adapters, None).unwrap();
+        let summary = run_with(
+            &env.cfg,
+            Some(&env.ws),
+            true,
+            true,
+            None,
+            &env.adapters,
+            None,
+        )
+        .unwrap();
         assert_eq!(summary, done(2, 0, 0));
         assert_eq!(
             env.home_files(),
@@ -1740,7 +1864,16 @@ mod tests {
         env.three_files();
         env.ingest(false);
         fs::remove_file(env.root.join("a.fake")).unwrap();
-        let summary = run_with(&env.cfg, Some(&env.ws), true, true, &env.adapters, None).unwrap();
+        let summary = run_with(
+            &env.cfg,
+            Some(&env.ws),
+            true,
+            true,
+            None,
+            &env.adapters,
+            None,
+        )
+        .unwrap();
         assert_eq!(summary, done(2, 0, 0));
         assert_eq!(env.index().recall("alpha", 20, false).unwrap().len(), 0);
     }
@@ -1805,7 +1938,16 @@ mod tests {
         env.ingest(false);
         assert!(env.index().scopes().unwrap().contains_key("sess-a"));
         fs::remove_file(env.root.join("a.fake")).unwrap();
-        let summary = run_with(&env.cfg, Some(&env.ws), true, true, &env.adapters, None).unwrap();
+        let summary = run_with(
+            &env.cfg,
+            Some(&env.ws),
+            true,
+            true,
+            None,
+            &env.adapters,
+            None,
+        )
+        .unwrap();
         assert_eq!(summary, done(2, 0, 0));
         let scopes = env.index().scopes().unwrap();
         let mut ids: Vec<&str> = scopes.keys().map(String::as_str).collect();
@@ -2429,7 +2571,16 @@ mod tests {
         env.broken.set(true);
         let err = ingest_with(&env.cfg, Some(&env.ws), true, &env.adapters).unwrap_err();
         assert!(matches!(err, Error::FullIngestRefused(_)), "{err}");
-        let summary = run_with(&env.cfg, Some(&env.ws), true, true, &env.adapters, None).unwrap();
+        let summary = run_with(
+            &env.cfg,
+            Some(&env.ws),
+            true,
+            true,
+            None,
+            &env.adapters,
+            None,
+        )
+        .unwrap();
         assert_eq!(summary, done(3, 1, 0));
         let index = env.index();
         assert_eq!(index.failed_files().unwrap().len(), 1);
